@@ -63,3 +63,22 @@ function fileToBase64(file) {
     reader.readAsDataURL(file)
   })
 }
+
+// Merge front and back side extraction data
+export function mergeSides(frontData, backData) {
+  if (!frontData && !backData) return null
+  if (!frontData) return backData
+  if (!backData) return frontData
+
+  // Prefer front data for personal info, combine IDs from both
+  return {
+    documentType: frontData.documentType || backData.documentType,
+    name: frontData.name || backData.name,
+    dob: frontData.dob || backData.dob,
+    address: frontData.address || backData.address,
+    city: frontData.city || backData.city,
+    idNumber: frontData.idNumber || backData.idNumber,
+    _frontData: frontData,
+    _backData: backData,
+  }
+}
