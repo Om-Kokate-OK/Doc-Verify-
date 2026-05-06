@@ -6,6 +6,8 @@ import {
 } from 'lucide-react'
 import { extractDocumentData, mergeSides } from './utils/OCR'
 import { compareAllDocuments, MATCH_STATUS } from './utils/compare'
+import DocumentUploadForm from './components/DocumentUploadForm'
+import ReportView from './pages/ReportView'
 import './index.css'
 
 const FIELD_LABELS = {
@@ -276,86 +278,70 @@ function OverallBadge({ verdict }) {
 
 export default function App() {
   const apiKey = import.meta.env.VITE_GEMINI_API
-  const [docs, setDocs] = useState([])
-  const [pairs, setPairs] = useState([]) // [{ front: id, back: id }]
   const [extractions, setExtractions] = useState([])
   const [comparison, setComparison] = useState(null)
   const [loading, setLoading] = useState(false)
   const [progress, setProgress] = useState({ current: 0, total: 0 })
   const [errors, setErrors] = useState([])
   const [step, setStep] = useState('upload')
-  const [linkMode, setLinkMode] = useState(null) // id of doc waiting to be paired
 
-  const addFiles = useCallback((files, side) => {
-    const newDocs = files.map(f => ({ id: crypto.randomUUID(), file: f, side: side || 'full' }))
-    setDocs(prev => [...prev, ...newDocs])
-  }, [])
+  const analyze = async (uploadedFiles) => {
+    if (uploadedFiles.length < 2) return
 
-  const handleLinkDoc = (docId) => {
-    if (!linkMode) {
-      setLinkMode(docId)
-      return
-    }
-
-    const doc1 = docs.find(d => d.id === linkMode)
-    const doc2 = docs.find(d => d.id === docId)
-
-    if (doc1 && doc2 && doc1.side !== doc2.side && doc1.side !== 'full' && doc2.side !== 'full') {
-      const isValidPair = (doc1.side === 'front' && doc2.side === 'back') || (doc1.side === 'back' && doc2.side === 'front')
-      if (isValidPair) {
-        setPairs(prev => [...prev, { front: doc1.side === 'front' ? linkMode : docId, back: doc1.side === 'back' ? linkMode : docId }])
-      }
-    }
-    setLinkMode(null)
-  }
-
-  const getPairedDocName = (docId) => {
-    const pair = pairs.find(p => p.front === docId || p.back === docId)
-    if (!pair) return null
-    const otherId = pair.front === docId ? pair.back : pair.front
-    return docs.find(d => d.id === otherId)?.file.name
-  }
-
-  const analyze = async () => {
-    if (docs.length < 2) return
     setLoading(true)
     setErrors([])
-    setProgress({ current: 0, total: docs.length })
+    setProgress({ current: 0, total: uploadedFiles.length })
     const results = []
     const errs = []
-    const processed = new Set()
 
-    // Process paired documents first
-    for (const pair of pairs) {
-      const frontDoc = docs.find(d => d.id === pair.front)
-      const backDoc = docs.find(d => d.id === pair.back)
-
-      if (!frontDoc || !backDoc || processed.has(frontDoc.id) || processed.has(backDoc.id)) continue
-
-      processed.add(frontDoc.id)
-      processed.add(backDoc.id)
-      setProgress(p => ({ ...p, current: p.current + 2 }))
-
-      try {
-        const frontData = await extractDocumentData(frontDoc.file, apiKey)
-        const backData = await extractDocumentData(backDoc.file, apiKey)
-        const merged = mergeSides(frontData, backData)
-        results.push({ docName: `${frontDoc.file.name} + ${backDoc.file.name}`, fields: merged, isPaired: true })
-      } catch (e) {
-        errs.push(`${frontDoc.file.name} / ${backDoc.file.name}: ${e.message}`)
+    // Group files by document and side
+    const documentMap = {}
+    uploadedFiles.forEach(({ file, docId, side }) => {
+      if (!documentMap[docId]) {
+        documentMap[docId] = {}
       }
-    }
+      documentMap[docId][side] = file
+    })
 
-    // Process unpaired documents
-    for (const doc of docs) {
-      if (processed.has(doc.id)) continue
+    const noBackDocs = new Set(['pan', 'license'])
+
+    // Extract data from all files with throttling
+    let isFirst = true
+    for (const [docId, sides] of Object.entries(documentMap)) {
+      const frontFile = sides.front
+      const backFile = noBackDocs.has(docId) ? null : sides.back
 
       setProgress(p => ({ ...p, current: p.current + 1 }))
+
       try {
-        const data = await extractDocumentData(doc.file, apiKey)
-        results.push({ docName: doc.file.name, fields: data, isPaired: false })
+        // Add delay between requests to avoid rate limiting (500ms spacing)
+        if (!isFirst) {
+          await new Promise(resolve => setTimeout(resolve, 500))
+        }
+        isFirst = false
+
+        if (frontFile && backFile) {
+          // Paired documents - single request with both images
+          const data = await extractDocumentData([frontFile, backFile], apiKey)
+          results.push({
+            docName: `${frontFile.name} + ${backFile.name}`,
+            fields: data,
+            isPaired: true,
+            docType: docId
+          })
+          setProgress(p => ({ ...p, current: p.current + 1 }))
+        } else if (frontFile) {
+          // Single page
+          const data = await extractDocumentData([frontFile], apiKey)
+          results.push({
+            docName: frontFile.name,
+            fields: data,
+            isPaired: false,
+            docType: docId
+          })
+        }
       } catch (e) {
-        errs.push(`${doc.file.name}: ${e.message}`)
+        errs.push(`${docId}: ${e.message}`)
       }
     }
 
@@ -363,7 +349,13 @@ export default function App() {
     if (results.length >= 2) {
       const cmp = compareAllDocuments(results.map(r => ({
         name: r.fields?.documentType || r.docName,
-        fields: { name: r.fields?.name, dob: r.fields?.dob, address: r.fields?.address, city: r.fields?.city }
+        docType: r.docType,
+        fields: {
+          name: r.fields?.name,
+          dob: r.fields?.dob,
+          address: r.fields?.address,
+          city: r.fields?.city
+        }
       })))
       setComparison(cmp)
       setStep('result')
@@ -372,7 +364,12 @@ export default function App() {
     setLoading(false)
   }
 
-  const reset = () => { setDocs([]); setPairs([]); setExtractions([]); setComparison(null); setErrors([]); setStep('upload'); setLinkMode(null) }
+  const reset = () => {
+    setExtractions([])
+    setComparison(null)
+    setErrors([])
+    setStep('upload')
+  }
 
   return (
     <div style={{ minHeight: '100vh', background: 'var(--bg)' }}>
@@ -408,55 +405,18 @@ export default function App() {
             <div style={{ background: 'rgba(59,130,246,0.06)', border: '1px solid rgba(59,130,246,0.2)', borderRadius: 12, padding: '14px 18px', display: 'flex', gap: 12, alignItems: 'flex-start' }}>
               <Info size={16} style={{ color: 'var(--accent)', flexShrink: 0, marginTop: 2 }} />
               <p style={{ margin: 0, fontSize: '0.84rem', color: 'rgba(226,232,240,0.7)', lineHeight: 1.6 }}>
-                This tool extracts Name, Date of Birth, Address, and City from identity documents and cross-compares them — detecting exact matches, subtle spelling variations (e.g. <em>Sameesha</em> vs <em>Samisha</em>), and clear mismatches.
+                Upload identity documents for verification. Select from 5 document types, each supporting front and back sides (except marksheet). We'll extract Name, Date of Birth, Address, City, and ID Number — then cross-compare them for spelling variations and mismatches.
               </p>
             </div>
 
-            {/* API Key */}
-            {/* <div className="doc-card" style={{ padding: '18px 20px' }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, fontSize: '0.8rem', color: 'var(--muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-                <Key size={13} /> Gemini API Key
-              </label>
-              <input type="password" placeholder="AIza..." value={apiKey} onChange={e => setApiKey(e.target.value)}
-                style={{ width: '100%', background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: 8, padding: '10px 14px', color: 'var(--text)', fontSize: '0.9rem', outline: 'none', fontFamily: 'monospace' }} />
-              <p style={{ margin: '8px 0 0', color: 'var(--muted)', fontSize: '0.78rem' }}>Your Gemini API key is used only in this session and never stored.</p>
-            </div> */}
-
-            <DropZone onFiles={addFiles} disabled={loading} />
-
-            {docs.length > 0 && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <p style={{ margin: 0, color: 'var(--muted)', fontSize: '0.8rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-                  {docs.length} Document{docs.length !== 1 ? 's' : ''} Ready {pairs.length > 0 && `(${pairs.length} pairs)`}
-                </p>
-                {docs.map(doc => (
-                  <DocCard
-                    key={doc.id}
-                    doc={doc}
-                    onRemove={() => setDocs(prev => prev.filter(d => d.id !== doc.id))}
-                    onLink={handleLinkDoc}
-                    linkedTo={getPairedDocName(doc.id)}
-                  />
-                ))}
-                {linkMode && <p style={{ margin: 0, padding: '10px 14px', background: 'rgba(245,158,11,0.1)', border: '1px solid rgba(245,158,11,0.2)', borderRadius: 8, color: '#fcd34d', fontSize: '0.8rem' }}>✓ Click another document to pair</p>}
-              </div>
-            )}
+            {/* Document Upload Form */}
+            <DocumentUploadForm onSubmit={analyze} loading={loading} />
 
             {errors.length > 0 && (
               <div style={{ background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.2)', borderRadius: 12, padding: '14px 18px' }}>
                 {errors.map((e, i) => <p key={i} style={{ margin: 0, color: '#fca5a5', fontSize: '0.85rem' }}>⚠ {e}</p>)}
               </div>
             )}
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-              <button className="btn-primary" disabled={docs.length < 2 || loading} onClick={analyze}
-                style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                {loading
-                  ? <><div className="spinner" /> Extracting {progress.current}/{progress.total}…</>
-                  : <><ShieldCheck size={16} /> Analyze & Compare</>}
-              </button>
-              {docs.length < 2 && <p style={{ margin: 0, color: 'var(--muted)', fontSize: '0.82rem' }}>Upload at least 2 documents to compare</p>}
-            </div>
           </div>
         )}
 
@@ -470,6 +430,13 @@ export default function App() {
               </div>
             )}
 
+            {/* Detailed Report View */}
+            <ReportView
+              documents={extractions}
+              comparisonResults={comparison}
+            />
+
+            {/* Legacy Grid View (Optional) */}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20, alignItems: 'start' }}>
               {/* Extractions */}
               <div>

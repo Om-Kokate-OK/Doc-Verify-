@@ -2,7 +2,8 @@ import { GoogleGenAI } from '@google/genai'
 
 
 const PROMPT = `You are an expert identity document parser.
-Analyze this identity document image and extract the following fields with high accuracy.
+You will receive 1-2 images for the SAME document (front and optional back).
+Analyze all provided images together and extract the following fields with high accuracy.
 
 Return ONLY valid JSON, no markdown, no explanation:
 {
@@ -17,28 +18,37 @@ Return ONLY valid JSON, no markdown, no explanation:
 Important:
 - Extract text EXACTLY as it appears, do not correct spelling
 - If a field is not present, use null
-- For name, include all parts (first, middle, last)`
+- For name, include all parts (first, middle, last)
+- If front and back both contain fields, prefer the front for name/dob and use back for address/id if missing`git 
 
-export async function extractDocumentData(file, apiKey) {
+export async function extractDocumentData(files, apiKey) {
   const ai = new GoogleGenAI({ apiKey: import.meta.env.VITE_GEMINI_API })
 
-  const base64 = await fileToBase64(file)
-  const mimeType = file.type.startsWith('image/') ? file.type : 'image/jpeg'
+  const fileList = Array.isArray(files) ? files.filter(Boolean) : [files].filter(Boolean)
+  if (fileList.length === 0) {
+    throw new Error('No files provided for extraction')
+  }
+
+  const encoded = await Promise.all(fileList.map(async (file) => {
+    const base64 = await fileToBase64(file)
+    const mimeType = file.type.startsWith('image/') ? file.type : 'image/jpeg'
+    return { base64, mimeType }
+  }))
+
+  const parts = encoded.map((item) => ({
+    inlineData: {
+      mimeType: item.mimeType,
+      data: item.base64,
+    },
+  }))
+  parts.push({ text: PROMPT })
 
   const result = await ai.models.generateContent({
     model: 'gemini-2.5-flash',
     contents: [
       {
         role: 'user',
-        parts: [
-          {
-            inlineData: {
-              mimeType,
-              data: base64,
-            },
-          },
-          { text: PROMPT },
-        ],
+        parts,
       },
     ],
   })
