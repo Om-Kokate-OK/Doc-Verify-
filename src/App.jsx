@@ -4,7 +4,7 @@ import {
   XCircle, Eye, Trash2, ChevronDown, ChevronUp,
   AlertCircle, Fingerprint, Key, Info, RotateCcw, FileSearch, Link2, Link2Off
 } from 'lucide-react'
-import { extractDocumentData, mergeSides } from './utils/OCR'
+import { extractDocumentData, extractBatchDocumentData, mergeSides } from './utils/OCR'
 import { compareAllDocuments, MATCH_STATUS } from './utils/compare'
 import DocumentUploadForm from './components/DocumentUploadForm'
 import ReportView from './pages/ReportView'
@@ -290,7 +290,7 @@ export default function App() {
 
     setLoading(true)
     setErrors([])
-    setProgress({ current: 0, total: uploadedFiles.length })
+    setProgress({ current: 0, total: 1 })
     const results = []
     const errs = []
 
@@ -305,44 +305,45 @@ export default function App() {
 
     const noBackDocs = new Set(['pan', 'license'])
 
-    // Extract data from all files with throttling
-    let isFirst = true
-    for (const [docId, sides] of Object.entries(documentMap)) {
-      const frontFile = sides.front
-      const backFile = noBackDocs.has(docId) ? null : sides.back
+    try {
+      const batchItems = []
+      const docNameMap = {}
 
-      setProgress(p => ({ ...p, current: p.current + 1 }))
+      for (const [docId, sides] of Object.entries(documentMap)) {
+        const frontFile = sides.front
+        const backFile = noBackDocs.has(docId) ? null : sides.back
 
-      try {
-        // Add delay between requests to avoid rate limiting (500ms spacing)
-        if (!isFirst) {
-          await new Promise(resolve => setTimeout(resolve, 500))
+        if (frontFile) {
+          batchItems.push({ docId, side: 'front', file: frontFile })
         }
-        isFirst = false
-
-        if (frontFile && backFile) {
-          // Paired documents - single request with both images
-          const data = await extractDocumentData([frontFile, backFile], apiKey)
-          results.push({
-            docName: `${frontFile.name} + ${backFile.name}`,
-            fields: data,
-            isPaired: true,
-            docType: docId
-          })
-          setProgress(p => ({ ...p, current: p.current + 1 }))
-        } else if (frontFile) {
-          // Single page
-          const data = await extractDocumentData([frontFile], apiKey)
-          results.push({
-            docName: frontFile.name,
-            fields: data,
-            isPaired: false,
-            docType: docId
-          })
+        if (backFile) {
+          batchItems.push({ docId, side: 'back', file: backFile })
         }
-      } catch (e) {
-        errs.push(`${docId}: ${e.message}`)
+
+        docNameMap[docId] = backFile
+          ? `${frontFile?.name || ''} + ${backFile?.name || ''}`.trim()
+          : frontFile?.name || docId
       }
+
+      const batchResult = await extractBatchDocumentData(batchItems, apiKey)
+      const resultMap = new Map(batchResult.map(item => [item.docId, item]))
+
+      for (const [docId] of Object.entries(documentMap)) {
+        const data = resultMap.get(docId)
+        if (!data) {
+          errs.push(`${docId}: No batch result returned`)
+          continue
+        }
+        results.push({
+          docName: docNameMap[docId],
+          fields: data,
+          isPaired: Boolean(documentMap[docId].back) && !noBackDocs.has(docId),
+          docType: docId
+        })
+      }
+      setProgress({ current: 1, total: 1 })
+    } catch (e) {
+      errs.push(`batch: ${e.message}`)
     }
 
     setExtractions(results)

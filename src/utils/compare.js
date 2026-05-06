@@ -194,9 +194,9 @@ export function compareField(values, fieldType = 'general') {
     status = minScore >= 1 ? MATCH_STATUS.MATCH : MATCH_STATUS.MISMATCH;
   } else if (fieldType === 'address') {
     const bestToken = Math.max(0, ...pairs.map(p => p.tokenSimilarity || 0));
-    if (minScore >= 0.85 || bestToken >= 0.65) {
+    if (minScore >= 0.8 || bestToken >= 0.6) {
       status = MATCH_STATUS.MATCH;
-    } else if (minScore >= 0.45 || bestToken >= 0.45) {
+    } else if (minScore >= 0.5 || bestToken >= 0.4) {
       status = MATCH_STATUS.FUZZY;
     } else {
       status = MATCH_STATUS.MISMATCH;
@@ -259,7 +259,17 @@ export function compareAllDocuments(documents) {
       // Use special name comparison for name field
       results[field] = compareNamesField(values);
     } else {
-      results[field] = compareField(values, field);
+      if (field === 'city' && values.length < 2) {
+        results[field] = {
+          status: MATCH_STATUS.MISSING,
+          score: null,
+          notes: 'City not found',
+          pairs: [],
+          validationWarnings: null
+        };
+      } else {
+        results[field] = compareField(values, field);
+      }
     }
 
     results[field].values = documents.map(doc => {
@@ -281,6 +291,14 @@ export function compareAllDocuments(documents) {
           reason: 'DOB not extracted from Marksheet'
         };
       }
+      if (field === 'city' && !doc.fields?.[field]) {
+        return {
+          docName: doc.name,
+          value: null,
+          excluded: true,
+          reason: 'City not found'
+        };
+      }
       return {
         docName: doc.name,
         value: doc.fields?.[field] || null
@@ -289,7 +307,9 @@ export function compareAllDocuments(documents) {
   }
 
   // Overall verdict
-  const statuses = Object.values(results).map(r => r.status);
+  const statuses = Object.values(results)
+    .map(r => r.status)
+    .filter(status => status !== MATCH_STATUS.MISSING);
   let overall = 'verified';
   if (statuses.includes(MATCH_STATUS.MISMATCH)) overall = 'critical';
   else if (statuses.includes(MATCH_STATUS.FUZZY)) overall = 'warning';

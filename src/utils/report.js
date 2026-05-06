@@ -4,15 +4,15 @@
 
 export function generateReport(documents, comparisonResults) {
   const timestamp = new Date().toISOString();
-  
+
   const report = {
     metadata: {
       timestamp,
       documentCount: documents.length,
       documentNames: documents.map(d => d.name),
-      generatedAt: new Date().toLocaleString('en-US', { 
-        year: 'numeric', 
-        month: 'long', 
+      generatedAt: new Date().toLocaleString('en-US', {
+        year: 'numeric',
+        month: 'long',
         day: 'numeric',
         hour: '2-digit',
         minute: '2-digit',
@@ -96,7 +96,7 @@ export function exportReportAsJSON(report) {
 
 export function exportReportAsCSV(report) {
   let csv = 'Field,Status,Score,Notes\n';
-  
+
   Object.entries(report.comparisonResults).forEach(([field, data]) => {
     if (field !== 'overall' && data.status) {
       const notes = (data.notes || '').replace(/"/g, '""').replace(/\n/g, ' ');
